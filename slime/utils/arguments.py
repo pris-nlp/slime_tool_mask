@@ -1382,8 +1382,43 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 "--loss-mask-type",
                 type=str,
                 default="qwen",
-                choices=["qwen", "qwen3", "qwen3_5", "gemma4", "distill_qwen"],
+                choices=["qwen", "qwen3", "qwen3_5", "gemma4", "distill_qwen", "qwen_agent"],
                 help="Loss mask type",
+            )
+            parser.add_argument(
+                "--tool-response-mask-ratio",
+                type=float,
+                default=1.0,
+                help=(
+                    "Only used by --loss-mask-type qwen_agent for samples with mask_mode='agent'. "
+                    "Fraction of <tool_response> content tokens to MASK (loss=0). "
+                    "1.0 = standard SFT-style agent mask (observation excluded, == qwen baseline), "
+                    "0.0 = all observation tokens trained, 0<r<1 = deterministically mask round(r*N)."
+                ),
+            )
+            parser.add_argument(
+                "--tool-response-mask-seed",
+                type=int,
+                default=42,
+                help="Seed for deterministic partial tool-response masking (qwen_agent).",
+            )
+            parser.add_argument(
+                "--sample-mask-mode-key",
+                type=str,
+                default="mask_mode",
+                help="Per-sample metadata key selecting the mask mode ('full' or 'agent') for qwen_agent.",
+            )
+            parser.add_argument(
+                "--default-mask-mode",
+                type=str,
+                default="agent",
+                choices=["agent", "full"],
+                help=(
+                    "Fallback mask mode when a sample lacks --sample-mask-mode-key (qwen_agent). "
+                    "'full' = ordinary pretraining-style full-loss sample, NOT a no-mask agent "
+                    "trajectory. 'agent' = SFT-style agent mask with controllable tool-response loss. "
+                    "Prefer 'full' if normal pretraining data dominates the mixed set."
+                ),
             )
             parser.add_argument(
                 "--data-pad-size-multiplier",
