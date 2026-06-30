@@ -37,16 +37,36 @@ def generate_rollout(args, rollout_id, data_buffer, evaluation=False):
         PROCESSOR = load_processor(args.hf_checkpoint, trust_remote_code=True)
 
     if MASK_GENERATOR is None:
-        MASK_GENERATOR = MultiTurnLossMaskGenerator(TOKENIZER, tokenizer_type=args.loss_mask_type)
+        MASK_GENERATOR = MultiTurnLossMaskGenerator(
+            TOKENIZER,
+            tokenizer_type=args.loss_mask_type,
+            tool_response_mask_ratio=getattr(args, "tool_response_mask_ratio", 1.0),
+            tool_response_mask_seed=getattr(args, "tool_response_mask_seed", 42),
+        )
 
     samples = data_buffer.get_samples(args.rollout_batch_size)
+
+    mask_mode_key = getattr(args, "sample_mask_mode_key", "mask_mode")
+    default_mask_mode = getattr(args, "default_mask_mode", "agent")
+
+    # Sanity stats: guard against silent data-field errors (e.g. a corpus mislabeled) by reporting
+    # the realized mask_mode distribution and tool-content loss ratios for this rollout batch.
+    stats = {
+        "num_full": 0,
+        "num_agent": 0,
+        "full_loss_tokens": 0,
+        "agent_loss_tokens": 0,
+        "tool_content_tokens": 0,
+        "tool_content_unmasked": 0,
+    }
 
     for i, sample in enumerate(samples):
         (sample,) = sample
         messages = sample.prompt
         tools = sample.metadata.get("tools", None)
+        mask_mode = sample.metadata.get(mask_mode_key, default_mask_mode)
 
-        token_ids, loss_mask = MASK_GENERATOR.get_loss_mask(messages, tools=tools)
+        token_ids, loss_mask = MASK_GENERATOR.get_loss_mask(messages, tools=tools, mask_mode=mask_mode)
         if len(token_ids) != len(loss_mask):
             raise ValueError(
                 f"SFT rollout produced mismatched token_ids/loss_mask lengths: {len(token_ids)=}, {len(loss_mask)=}"
@@ -59,10 +79,36 @@ def generate_rollout(args, rollout_id, data_buffer, evaluation=False):
         sample.reward = 0
         sample.loss_mask = loss_mask[-response_length:]
 
+        # Accumulate sanity stats (tool-content stats only meaningful for qwen_agent + agent mode).
+        if mask_mode == "full":
+            stats["num_full"] += 1
+            stats["full_loss_tokens"] += sum(loss_mask)
+        else:
+            stats["num_agent"] += 1
+            stats["agent_loss_tokens"] += sum(loss_mask)
+            if args.loss_mask_type == "qwen_agent":
+                _, _, tool_idx = MASK_GENERATOR.gen_qwen_base_mask_and_tool_indices(messages, tools)
+                stats["tool_content_tokens"] += len(tool_idx)
+                stats["tool_content_unmasked"] += sum(loss_mask[idx] for idx in tool_idx)
+
         if i == 0 and not SAMPLE_PRINTED:
             logger.info(
-                f"sft_rollout::generate_rollout example data: {sample=} (raw){messages=} (raw){token_ids=} (raw){loss_mask=} {response_length=}"
+                f"sft_rollout::generate_rollout example data: {sample=} (raw){messages=} (raw){token_ids=} (raw){loss_mask=} {response_length=} {mask_mode=}"
             )
             SAMPLE_PRINTED = True
+
+    n = stats["num_full"] + stats["num_agent"]
+    if n > 0:
+        tct = stats["tool_content_tokens"]
+        logger.info(
+            "sft_rollout::generate_rollout mask stats: "
+            f"num_full={stats['num_full']} ({stats['num_full'] / n:.1%}) "
+            f"num_agent={stats['num_agent']} ({stats['num_agent'] / n:.1%}) "
+            f"avg_loss_tokens_per_full={stats['full_loss_tokens'] / max(stats['num_full'], 1):.1f} "
+            f"avg_loss_tokens_per_agent={stats['agent_loss_tokens'] / max(stats['num_agent'], 1):.1f} "
+            f"avg_tool_content_tokens_per_agent={tct / max(stats['num_agent'], 1):.1f} "
+            f"avg_unmasked_tool_content_per_agent={stats['tool_content_unmasked'] / max(stats['num_agent'], 1):.1f} "
+            f"tool_content_loss_ratio={(stats['tool_content_unmasked'] / tct) if tct else 0.0:.3f}"
+        )
 
     return samples
