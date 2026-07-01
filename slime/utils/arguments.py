@@ -1409,6 +1409,21 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 help="Per-sample metadata key selecting the mask mode ('full' or 'agent') for qwen_agent.",
             )
             parser.add_argument(
+                "--pretrain-append-eos",
+                action="store_true",
+                default=True,
+                help=(
+                    "For qwen_agent mask_mode='full' (raw pretraining-style text): append an EOS "
+                    "document separator after the raw-tokenized text. On by default."
+                ),
+            )
+            parser.add_argument(
+                "--no-pretrain-append-eos",
+                dest="pretrain_append_eos",
+                action="store_false",
+                help="Disable the EOS document separator for mask_mode='full' samples.",
+            )
+            parser.add_argument(
                 "--default-mask-mode",
                 type=str,
                 default="agent",

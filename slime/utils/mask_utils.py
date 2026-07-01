@@ -30,9 +30,13 @@ class MultiTurnLossMaskGenerator:
         tokenizer_type: str = "qwen",
         tool_response_mask_ratio: float = 1.0,
         tool_response_mask_seed: int = 42,
+        pretrain_append_eos: bool = True,
     ):
         self.tokenizer = tokenizer
         self.tokenizer_type = tokenizer_type
+        # For mask_mode="full" (ordinary pretraining-style samples): append an EOS document
+        # separator after the raw-tokenized text so the model learns document boundaries.
+        self.pretrain_append_eos = pretrain_append_eos
         # Fraction of tool-response *content* tokens to MASK (loss=0). 1.0 == standard SFT-style
         # agent mask (current "qwen" behavior); 0.0 == all observation tokens trained; in-between
         # == partial. Only used by the "qwen_agent" mask type. See gen_multi_turn_loss_mask_qwen_agent.
@@ -200,6 +204,20 @@ class MultiTurnLossMaskGenerator:
                     indices.append(stripped_idx)
         return indices
 
+    def gen_pretrain_full_loss(self, messages: list[dict]) -> tuple[list[int], list[int]]:
+        """Raw continual-pretraining tokens for an ordinary (non-agent) mid-training sample.
+
+        The document text is the concatenation of the string ``content`` of ``messages`` (typically a
+        single ``{"role": "text", "content": <doc>}``). It is tokenized directly with
+        ``add_special_tokens=False`` — NO chat template — and an EOS separator is optionally appended.
+        The loss mask is all ones (every token trained).
+        """
+        text = "".join(m["content"] for m in messages if isinstance(m.get("content"), str))
+        token_ids = self.tokenizer(text, add_special_tokens=False)["input_ids"]
+        if self.pretrain_append_eos and self.tokenizer.eos_token_id is not None:
+            token_ids = token_ids + [self.tokenizer.eos_token_id]
+        return token_ids, [1] * len(token_ids)
+
     def gen_multi_turn_loss_mask_qwen_agent(
         self, messages: list[dict], tools: list[dict] = None, mask_mode: str = "agent"
     ) -> tuple[list[int], list[int]]:
@@ -211,11 +229,15 @@ class MultiTurnLossMaskGenerator:
           r==1.0 → all observation masked (== base "qwen");  r==0.0 → all observation trained;
           0<r<1 → deterministically mask exactly ``round(r*N)`` of the N observation tokens
                    (sample-aggregate fraction, seeded so it is reproducible/resume-safe).
-        """
-        token_ids, base_loss_mask, tool_idx = self.gen_qwen_base_mask_and_tool_indices(messages, tools)
 
+        ``mask_mode="full"`` tokenizes the raw concatenated message content **directly** (NO chat
+        template / no ``<|im_start|>`` wrapping) with an optional EOS separator and an all-ones mask —
+        the standard continual-pretraining objective for ordinary mid-training corpora.
+        """
         if mask_mode == "full":
-            return token_ids, [1] * len(token_ids)
+            return self.gen_pretrain_full_loss(messages)
+
+        token_ids, base_loss_mask, tool_idx = self.gen_qwen_base_mask_and_tool_indices(messages, tools)
 
         loss_mask = list(base_loss_mask)
         r = self.tool_response_mask_ratio

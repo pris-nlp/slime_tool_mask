@@ -42,6 +42,7 @@ def generate_rollout(args, rollout_id, data_buffer, evaluation=False):
             tokenizer_type=args.loss_mask_type,
             tool_response_mask_ratio=getattr(args, "tool_response_mask_ratio", 1.0),
             tool_response_mask_seed=getattr(args, "tool_response_mask_seed", 42),
+            pretrain_append_eos=getattr(args, "pretrain_append_eos", True),
         )
 
     samples = data_buffer.get_samples(args.rollout_batch_size)

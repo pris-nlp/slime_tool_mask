@@ -133,9 +133,26 @@ def test_partial_masks_exact_count_and_is_deterministic(tokenizer, ratio):
     assert any(mask1[i] != mask_other[i] for i in tool_idx)
 
 
-def test_full_mode_trains_everything(tokenizer):
-    token_ids, mask = _gen(tokenizer, ratio=1.0).get_loss_mask(MESSAGES, tools=TOOLS, mask_mode="full")
+def test_full_mode_trains_raw_text_no_chat_template(tokenizer):
+    doc = "Some raw pretraining document about vectors and matrices. <|im_start|> not a real turn."
+    messages = [{"role": "text", "content": doc}]
+    gen = _gen(tokenizer, ratio=1.0)
+    token_ids, mask = gen.get_loss_mask(messages, tools=None, mask_mode="full")
+
+    # Raw tokenization (no chat template), all tokens trained, EOS appended.
+    expected = tokenizer(doc, add_special_tokens=False)["input_ids"] + [tokenizer.eos_token_id]
+    assert token_ids == expected
+    assert set(mask) == {1}
     assert len(token_ids) == len(mask)
+
+
+def test_full_mode_no_eos_option(tokenizer):
+    doc = "Another document."
+    gen = MultiTurnLossMaskGenerator(
+        tokenizer, tokenizer_type="qwen_agent", pretrain_append_eos=False
+    )
+    token_ids, mask = gen.get_loss_mask([{"role": "text", "content": doc}], mask_mode="full")
+    assert token_ids == tokenizer(doc, add_special_tokens=False)["input_ids"]
     assert set(mask) == {1}
 
 
